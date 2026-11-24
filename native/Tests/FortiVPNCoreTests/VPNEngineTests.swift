@@ -22,6 +22,8 @@ final class FakeHelperAPI: HelperAPI, @unchecked Sendable {
     private var _approvals: [[AllowedGateway]] = []
     var currentStatus = HelperStatus()
     var log: [String] = []
+    /// How many lines at the start of `log` the helper no longer keeps.
+    var dropped = 0
     var samlURL: URL?
     let sessionID = UUID().uuidString
 
@@ -55,9 +57,11 @@ final class FakeHelperAPI: HelperAPI, @unchecked Sendable {
         try lock.withLock {
             _logReads.append(offset)
             guard sessionID == self.sessionID else { throw VPNError("Unknown session.") }
-            // Two lines at most per read, to exercise reading on.
-            let lines = Array(log.dropFirst(offset).prefix(2))
-            return LogChunk(lines: lines, nextOffset: min(log.count, offset + lines.count))
+            // Two lines at most per read, to exercise reading on. Like the helper's
+            // SessionLog, a read from a dropped line continues at the oldest one kept.
+            let start = max(offset, dropped)
+            let lines = Array(log.dropFirst(start).prefix(2))
+            return LogChunk(lines: lines, nextOffset: min(log.count, start + lines.count))
         }
     }
     func pendingSAMLURL() throws -> URL? { lock.withLock { samlURL } }
@@ -194,6 +198,37 @@ struct VPNEngineTests {
         helper.set { $0.log = ["ERROR:  Gateway certificate validation failed, and the certificate digest is not in the local whitelist.",
                                "ERROR:      --trusted-cert \(digest)"] }
         #expect(try await engine.poll().events == [.certificate(digest)])
+    }
+
+    /// After "Connected to gateway." a failure and digest are the gateway's own lines.
+    @Test func testADigestAfterTheGatewayIsTrustedBecomesNoEvent() async throws {
+        let helper = FakeHelperAPI()
+        let engine = VPNEngine(helper: helper)
+        try await engine.start(profile: profile(), settings: AppSettings())
+        let digest = String(repeating: "cd", count: 32)
+        helper.set { $0.log = ["INFO:   Connected to gateway.", "DEBUG:  Switch to tunneling mode",
+                               "ERROR:  Gateway certificate validation failed, and the certificate digest is not in the local whitelist.",
+                               "ERROR:      --trusted-cert \(digest)"] }
+        #expect(try await engine.poll().events.isEmpty)
+        #expect(try await engine.poll().events.isEmpty)
+    }
+
+    /// When the helper's log dropped lines before the app read them, "Connected to gateway."
+    /// may have been one of them: no digest counts after that.
+    @Test func testADigestAfterLinesTheAppNeverReadBecomesNoEvent() async throws {
+        let helper = FakeHelperAPI()
+        let engine = VPNEngine(helper: helper)
+        try await engine.start(profile: profile(), settings: AppSettings())
+        let digest = String(repeating: "cd", count: 32)
+        helper.set {
+            $0.log = ["INFO:   Connected to gateway.", "DEBUG:  gateway ---> pppd (24 bytes)",
+                      "ERROR:  Gateway certificate validation failed, and the certificate digest is not in the local whitelist.",
+                      "ERROR:      --trusted-cert \(digest)"]
+            $0.dropped = 2
+        }
+        let result = try await engine.poll()
+        #expect(result.lines.count == 2 && result.events.isEmpty)
+        #expect(helper.logReads == [0])
     }
 
     /// The session ended in the helper: the rest of its log is read before the end is reported.
