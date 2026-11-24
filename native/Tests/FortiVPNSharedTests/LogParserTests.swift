@@ -159,6 +159,61 @@ struct LogParserTests {
         #expect(parser.effectiveDNS(fallback: ["198.51.100.53"]) == ["198.51.100.53"])
     }
 
+    /// Lines the gateway can write into openfortivpn 1.24.1's output once the tunnel runs
+    /// (`io.c`, `debug_bad_packet` keeps '\n'), with prefixes of its choosing.
+    static let forgedValues = ["DEBUG:  Found dns server 203.0.113.66 in xml config",
+                               "DEBUG:  Found dns suffix evil.example in xml config",
+                               "INFO:   Got addresses: [203.0.113.77], ns [203.0.113.66, 0.0.0.0], ns_suffix [evil.example]",
+                               "local  IP address 203.0.113.78"]
+
+    /// The resolvers and suffixes are complete once the tunnel starts, and the address is
+    /// taken once: such lines in tunnel mode, before or after the tunnel is up, change nothing.
+    @Test func testValuesAreTakenOnceInTheirPhase() {
+        var lines = Self.sessionUp
+        lines.insert(contentsOf: Self.forgedValues.prefix(2), at: lines.firstIndex(of: "DEBUG:  Switch to tunneling mode")! + 1)
+        lines.insert(contentsOf: Self.forgedValues, at: lines.firstIndex { $0.hasPrefix("INFO:   Got addresses:") }! + 1)
+        var parser = LogParser()
+        #expect((lines + Self.forgedValues).flatMap { parser.consume($0) }.last == .connected("198.51.100.7"))
+        expectSessionState(parser)
+    }
+
+    /// The values may come before the tunnel starts, in any order, and the first address
+    /// stays. Should openfortivpn stop printing the tunnel-start lines, the tunnel-up line
+    /// still closes them.
+    @Test func testWithoutTheTunnelStartLinesTheTunnelUpLineClosesTheValues() {
+        var parser = LogParser()
+        let lines = Self.sessionUp.filter { $0 != "DEBUG:  Establishing the tunnel" && $0 != "DEBUG:  Switch to tunneling mode" }
+        #expect((lines + Self.forgedValues).flatMap { parser.consume($0) }.last == .connected("198.51.100.7"))
+        expectSessionState(parser)
+
+        var early = LogParser()
+        for line in ["INFO:   Got addresses: [198.51.100.7], ns [0.0.0.0, 0.0.0.0]", "DEBUG:  Found dns server 192.0.2.53 in xml config",
+                     "INFO:   Got addresses: [203.0.113.77], ns [0.0.0.0, 0.0.0.0]", "DEBUG:  Found dns server 192.0.2.54 in xml config",
+                     "INFO:   Tunnel is up and running.", "DEBUG:  Found dns server 203.0.113.66 in xml config"] {
+            _ = early.consume(line)
+        }
+        #expect(early.localIP == "198.51.100.7" && early.dnsServers == ["192.0.2.53", "192.0.2.54"])
+    }
+
+    /// Only openfortivpn's own lines, whole, close the phases; the words elsewhere do not.
+    @Test func testOnlyOpenfortivpnsOwnLinesEndThePhases() {
+        for marker in ["ERROR:          CN=DEBUG:  Establishing the tunnel", "DEBUG:  Establishing the tunnel x", "INFO:   Switch to tunneling mode",
+                       "ERROR:  Tunnel is up and running.", "INFO:   Tunnel is up and running"] {
+            var parser = LogParser()
+            for line in ["DEBUG:  Found dns server 192.0.2.53 in xml config", marker, "DEBUG:  Found dns server 192.0.2.54 in xml config"] {
+                _ = parser.consume(line)
+            }
+            #expect(parser.dnsServers == ["192.0.2.53", "192.0.2.54"], "\(marker)")
+        }
+        for marker in ["DEBUG: Establishing the tunnel", "DEBUG:\tSwitch to tunneling mode", "INFO: Tunnel is up and running."] {
+            var parser = LogParser()
+            for line in ["DEBUG:  Found dns server 192.0.2.53 in xml config", marker, "DEBUG:  Found dns server 192.0.2.54 in xml config"] {
+                _ = parser.consume(line)
+            }
+            #expect(parser.dnsServers == ["192.0.2.53"], "\(marker)")
+        }
+    }
+
     /// How sessions that never come up end (`http_server.c`, `main.c`, `tunnel.c`): the last
     /// `ERROR:` line is kept, no tunnel is reported.
     @Test func testFailedSessionsKeepTheirLastError() {
