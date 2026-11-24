@@ -76,12 +76,15 @@ final class FakeNetwork: NetworkControl, @unchecked Sendable {
     private var _defaultRoute: DefaultRoute?
     private var _dns: DNSConfiguration?
     private var _failing: Set<String> = []
+    private var _interfaces: [PPPInterface]?
     let addresses: [String: String]
     let systemResolvers: [String]
 
     init(defaultRoute: DefaultRoute? = DefaultRoute(gateway: "192.0.2.1", interface: "en0"),
-         addresses: [String: String] = ["vpn.example.com": "198.51.100.7"], systemResolvers: [String] = ["192.0.2.53"]) {
+         addresses: [String: String] = ["vpn.example.com": "198.51.100.7"], systemResolvers: [String] = ["192.0.2.53"],
+         interfaces: [PPPInterface]? = []) {
         _defaultRoute = defaultRoute
+        _interfaces = interfaces
         self.addresses = addresses
         self.systemResolvers = systemResolvers
     }
@@ -91,6 +94,17 @@ final class FakeNetwork: NetworkControl, @unchecked Sendable {
     var currentDefaultRoute: DefaultRoute? {
         get { lock.withLock { _defaultRoute } }
         set { lock.withLock { _defaultRoute = newValue } }
+    }
+
+    /// The ppp interfaces the system lists; nil means the list cannot be read.
+    var interfaces: [PPPInterface]? {
+        get { lock.withLock { _interfaces } }
+        set { lock.withLock { _interfaces = newValue } }
+    }
+
+    /// A ppp interface comes up, as pppd brings it up: with its IPv4 address.
+    func bringUp(_ name: String, address: String) {
+        lock.withLock { _interfaces = (_interfaces ?? []).filter { $0.name != name } + [PPPInterface(name: name, isUp: true, ipv4: address)] }
     }
 
     /// Makes the named operation (`deleteHostRoute`, `replaceDefaultRoute`, `setDNS`, `removeDNS`, `flushDNSCache`) throw.
@@ -105,6 +119,7 @@ final class FakeNetwork: NetworkControl, @unchecked Sendable {
     }
 
     func defaultRoute() -> DefaultRoute? { currentDefaultRoute }
+    func pppInterfaces() -> [PPPInterface]? { interfaces?.sorted { $0.name < $1.name } }
     func resolveIPv4(_ host: String) -> String? { addresses[host] ?? (Validation.ipv4(host) ? host : nil) }
     func systemDNSServers() -> [String] { systemResolvers }
 
@@ -159,12 +174,12 @@ struct TemporaryStateStore {
 }
 
 extension SessionController {
-    /// For tests that do not look at the system side: fake processes (the mock
-    /// launcher's, if it is one) and network, and a temporary state store.
+    /// For tests that do not look at the system side: fake processes and network (the mock
+    /// launcher's, if it is one), and a temporary state store.
     convenience init(launcher: any TunnelLauncher, now: @escaping @Sendable () -> Date = Date.init) {
-        let processes = (launcher as? MockLauncher)?.processes ?? FakeProcessTable()
-        self.init(launcher: launcher, cleanup: TunnelCleanup(processes: processes, network: FakeNetwork(), grace: 0.05),
-                  store: try! TemporaryStateStore().store, now: now)
+        let mock = launcher as? MockLauncher
+        self.init(launcher: launcher, cleanup: TunnelCleanup(processes: mock?.processes ?? FakeProcessTable(), network: mock?.network ?? FakeNetwork(), grace: 0.05),
+                  store: try! TemporaryStateStore().store, tunnelCheck: .test, now: now)
     }
 }
 
@@ -176,15 +191,22 @@ struct Harness {
     let state: TemporaryStateStore
     let sessions: SessionController
 
-    init(launcher: MockLauncher? = nil, network: FakeNetwork = FakeNetwork(), now: @escaping @Sendable () -> Date = Date.init) throws {
-        let launcher = launcher ?? MockLauncher()
+    init(launcher: MockLauncher? = nil, network: FakeNetwork = FakeNetwork(), tunnelCheck: TunnelCheck = .test,
+         now: @escaping @Sendable () -> Date = Date.init) throws {
+        let launcher = launcher ?? MockLauncher(network: network)
         self.launcher = launcher
         processes = launcher.processes
-        self.network = network
+        self.network = launcher.network
         state = try TemporaryStateStore()
-        sessions = SessionController(launcher: launcher, cleanup: TunnelCleanup(processes: processes, network: network, grace: 0.05),
-                                     store: state.store, now: now)
+        sessions = SessionController(launcher: launcher, cleanup: TunnelCleanup(processes: processes, network: self.network, grace: 0.05),
+                                     store: state.store, tunnelCheck: tunnelCheck, now: now)
     }
 
     func saved() throws -> TunnelState? { try state.store.load() }
+}
+
+
+extension TunnelCheck {
+    /// Short, so a tunnel that never comes up fails a test quickly.
+    static let test = TunnelCheck(timeout: 0.3, interval: 0.01)
 }

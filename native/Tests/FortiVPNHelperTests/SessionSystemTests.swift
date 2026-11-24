@@ -13,6 +13,7 @@ struct SessionSystemTests {
         let id = try harness.sessions.connect(request)
         let openfortivpn = try #require(harness.launcher.child(of: id))
         let pppd = harness.processes.spawn(TunnelCleanup.pppdPath, parent: openfortivpn.pid)
+        harness.network.bringUp("ppp0", address: "192.0.2.200")
         if dns {
             harness.launcher.send(.output("DEBUG:  Found dns server 192.0.2.53 in xml config"), to: id)
             harness.launcher.send(.output("DEBUG:  Found dns suffix corp.example.com in xml config"), to: id)
@@ -38,6 +39,7 @@ struct SessionSystemTests {
         #expect(try harness.saved()?.openfortivpn == harness.launcher.child(of: id))
 
         let pppd = harness.processes.spawn(TunnelCleanup.pppdPath, parent: try #require(harness.launcher.child(of: id)).pid)
+        harness.network.bringUp("ppp0", address: "192.0.2.200")
         harness.launcher.send(.output("INFO:   Interface ppp0 is UP."), to: id)
         let saved = try #require(try harness.saved())
         #expect(saved.pppd == pppd, "pppd recorded while openfortivpn runs")
@@ -76,6 +78,7 @@ struct SessionSystemTests {
         // The real tunnel then comes up with what openfortivpn itself reported.
         harness.launcher.send(.output("DEBUG:  Found dns server 192.0.2.53 in xml config"), to: id)
         harness.launcher.send(.output("INFO:   Got addresses: [192.0.2.200], ns [192.0.2.53]"), to: id)
+        harness.network.bringUp("ppp0", address: "192.0.2.200")
         harness.launcher.send(.output("INFO:   Interface ppp0 is UP."), to: id)
         harness.launcher.send(.tunnelUp, to: id)
         #expect(harness.network.dns == (try DNSConfiguration(servers: ["192.0.2.53"], domains: [])))
@@ -89,7 +92,8 @@ struct SessionSystemTests {
 
         let none = try Harness()
         let id = try none.sessions.connect(try ConnectRequest(host: "vpn.example.com", port: 443, useSystemDNSFallback: false))
-        none.launcher.send(.tunnelUp, to: id)
+        none.launcher.comeUp(id)
+        #expect(none.sessions.status().state == .connected)
         #expect(none.network.dns == nil)
         #expect(!none.network.calls.contains { if case .setDNS = $0 { return true } else { return false } })
         #expect(try none.saved()?.dnsApplied == false)
