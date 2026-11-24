@@ -11,25 +11,57 @@ public struct LogParser {
     public private(set) var lastError: String?
     /// Set by openfortivpn's failure line; only the line right after it may carry the digest.
     private var digestLineNext = false
+    /// openfortivpn has read the gateway's configuration and started the tunnel: the
+    /// resolvers and suffixes are complete. In tunnel mode the gateway can write whole
+    /// lines of its own (a bad packet's raw dump), so nothing there changes them.
+    private var tunnelStarted = false
+    /// openfortivpn said the tunnel is up: the local address is final too.
+    private var tunnelUp = false
     private var reportedCertificates: Set<String> = []
     private var reportedURLs: Set<URL> = []
     /// Gateway-pushed suffixes kept at most (decision log, 3.1 fix).
     public static let maxDNSSuffixes = 16
     public init() {}
+
+    /// Whether `line` is openfortivpn's log line once the tunnel is up (`tunnel.c`,
+    /// `on_ppp_if_up`), whole: its ERROR lines repeat text from outside, so the words
+    /// elsewhere mean nothing. The padding after the level is openfortivpn's to change.
+    public static func isTunnelUpLine(_ line: String) -> Bool {
+        line.range(of: #"^INFO:\s+Tunnel is up and running\.$"#, options: .regularExpression) != nil
+    }
+
+    /// openfortivpn's lines once the configuration is read (`tunnel.c`, `run_tunnel`, steps 4 and 5).
+    static func isTunnelStartLine(_ line: String) -> Bool {
+        line.range(of: #"^DEBUG:\s+(Establishing the tunnel|Switch to tunneling mode)$"#, options: .regularExpression) != nil
+    }
+
     public mutating func consume(_ line: String) -> [LogEvent] {
         var events: [LogEvent] = []
         if line.contains("ERROR:") { lastError = Self.redacted(line) }
-        if let ip = Self.capture(#"Found dns server ([0-9.]+)"#, line), Validation.ipv4(ip), !dnsServers.contains(ip) { dnsServers.append(ip) }
+        if !tunnelStarted, let ip = Self.capture(#"Found dns server ([0-9.]+)"#, line), Validation.ipv4(ip), !dnsServers.contains(ip) {
+            dnsServers.append(ip)
+        }
         // openfortivpn prints the gateway's whole `domain=` value (`http.c`), so a list of
         // suffixes arrives in one line, separated by ';' (and possibly spaces).
-        if let suffixes = Self.capture(#"Found dns suffix (.*?)(?: in xml config)?$"#, line) {
+        if !tunnelStarted, let suffixes = Self.capture(#"Found dns suffix (.*?)(?: in xml config)?$"#, line) {
             for suffix in suffixes.split(whereSeparator: { $0 == ";" || $0 == "," || $0.isWhitespace }).map(String.init)
             where dnsSuffixes.count < Self.maxDNSSuffixes && Validation.hostname(suffix) && !dnsSuffixes.contains(suffix) {
                 dnsSuffixes.append(suffix)
             }
         }
-        for pattern in [#"Got addresses: \[([0-9.]+)\]"#, #"local\s+IP address\s+([0-9.]+)"#, #"local IP is\s+([0-9.]+)"#] {
-            if let ip = Self.capture(pattern, line), Validation.ipv4(ip) { localIP = ip }
+        // openfortivpn prints the address once, as the gateway assigns it (`io.c`); the first one stays.
+        if localIP == nil, !tunnelUp {
+            for pattern in [#"Got addresses: \[([0-9.]+)\]"#, #"local\s+IP address\s+([0-9.]+)"#, #"local IP is\s+([0-9.]+)"#] {
+                if let ip = Self.capture(pattern, line), Validation.ipv4(ip) {
+                    localIP = ip
+                    break
+                }
+            }
+        }
+        if Self.isTunnelStartLine(line) { tunnelStarted = true }
+        if Self.isTunnelUpLine(line) {
+            tunnelStarted = true
+            tunnelUp = true
         }
         // openfortivpn (`tunnel.c`, `ssl_verify_cert`) prints the failure line, then at once
         // "    --trusted-cert <digest>". The certificate's subject and issuer follow, one
