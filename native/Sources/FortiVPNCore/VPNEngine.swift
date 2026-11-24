@@ -106,7 +106,10 @@ public actor VPNEngine {
 
     /// Lines are already redacted by the helper. The parser only looks for the
     /// gateway certificate digest; connection state comes from the helper's status.
+    /// A chunk that starts past the offset asked for means the helper's log dropped lines
+    /// this app never read, and whether the gateway was already trusted is unknown.
     private func read(into result: inout PollResult, session: inout Session, chunk: LogChunk) {
+        if chunk.nextOffset - chunk.lines.count > session.offset { session.parser.linesWereMissed() }
         session.offset = max(session.offset, chunk.nextOffset)
         for line in chunk.lines {
             result.lines.append(line)

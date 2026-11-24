@@ -11,6 +11,9 @@ public struct LogParser {
     public private(set) var lastError: String?
     /// Set by openfortivpn's failure line; only the line right after it may carry the digest.
     private var digestLineNext = false
+    /// openfortivpn has decided to trust the gateway (or the parser can no longer tell):
+    /// no digest is taken from here on.
+    public private(set) var gatewayTrusted = false
     private var reportedCertificates: Set<String> = []
     private var reportedURLs: Set<URL> = []
     /// Gateway-pushed suffixes kept at most (decision log, 3.1 fix).
@@ -35,21 +38,32 @@ public struct LogParser {
         // "    --trusted-cert <digest>". The certificate's subject and issuer follow, one
         // component per line and split at '/', so the gateway controls those lines: only
         // the exact line straight after the failure line, at its exact indent, is taken.
+        // openfortivpn prints that pair only when it does not trust the certificate, and then
+        // ends without "Connected to gateway." After that line the gateway can write whole
+        // lines of its own (a bad packet's raw dump, the OTP prompt), so a pair there is forged.
         if digestLineNext {
             digestLineNext = false
-            if let digest = Self.capture(#"^ERROR:      --trusted-cert ([0-9a-f]{64})$"#, line), Validation.digest(digest), reportedCertificates.insert(digest).inserted {
+            if !gatewayTrusted, let digest = Self.capture(#"^ERROR:      --trusted-cert ([0-9a-f]{64})$"#, line), Validation.digest(digest),
+               reportedCertificates.insert(digest).inserted {
                 events.append(.certificate(digest))
             }
         }
         if line.hasPrefix("ERROR:  Gateway certificate validation failed, and the certificate digest is not in the local whitelist.") {
             digestLineNext = true
         }
+        if line.range(of: #"^INFO:\s+Connected to gateway\.$"#, options: .regularExpression) != nil { gatewayTrusted = true }
         if line.lowercased().contains("saml"), let raw = Self.capture(#"(https?://[^\s\"'<>]+)"#, line), let url = URL(string: raw), let host = url.host,
            (url.scheme == "https" || host == "127.0.0.1" || host == "localhost"), reportedURLs.insert(url).inserted {
             events.append(.saml(url))
         }
         if line.contains("Tunnel is up and running") { events.append(.connected(localIP ?? "unknown")) }
         return events
+    }
+    /// Lines of the session were lost before they reached the parser (the helper's log
+    /// dropped them), so "Connected to gateway." may be among them: no digest is taken any more.
+    public mutating func linesWereMissed() {
+        gatewayTrusted = true
+        digestLineNext = false
     }
     public func effectiveDNS(fallback: [String]) -> [String] {
         // Never mix public resolvers into a VPN-provided split-DNS configuration.
