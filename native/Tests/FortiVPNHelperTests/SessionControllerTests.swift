@@ -14,6 +14,7 @@ final class MockLauncher: TunnelLauncher, @unchecked Sendable {
     static let executable = "/Library/PrivilegedHelperTools/eu.dvad.fortivpntray.helper.d/openfortivpn"
 
     let processes: FakeProcessTable
+    let network: FakeNetwork
     private let lock = NSLock()
     private var _calls: [Call] = []
     private var _children: [String: ProcessIdentity] = [:]
@@ -22,9 +23,10 @@ final class MockLauncher: TunnelLauncher, @unchecked Sendable {
     /// When set, `start` signals `entered` and waits for `release` before returning.
     private let gate: (entered: DispatchSemaphore, release: DispatchSemaphore)?
 
-    init(fails: Bool = false, holdsStart: Bool = false, processes: FakeProcessTable = FakeProcessTable()) {
+    init(fails: Bool = false, holdsStart: Bool = false, processes: FakeProcessTable = FakeProcessTable(), network: FakeNetwork = FakeNetwork()) {
         self.fails = fails
         self.processes = processes
+        self.network = network
         gate = holdsStart ? (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0)) : nil
     }
 
@@ -42,6 +44,20 @@ final class MockLauncher: TunnelLauncher, @unchecked Sendable {
         let (handler, child) = lock.withLock { (_onEvent[sessionID], _children[sessionID]) }
         if case .exited = event, let child { processes.exit(child.pid) }
         handler?(event)
+    }
+
+    /// What a real tunnel coming up looks like: openfortivpn's pppd child, a new ppp
+    /// interface with the assigned address, openfortivpn's two lines, then its event.
+    /// Returns pppd.
+    @discardableResult
+    func comeUp(_ sessionID: String, interface: String = "ppp0", address: String = "192.0.2.200") -> ProcessIdentity? {
+        guard let child = child(of: sessionID) else { return nil }
+        let pppd = processes.spawn(TunnelCleanup.pppdPath, parent: child.pid)
+        network.bringUp(interface, address: address)
+        send(.output("INFO:   Interface \(interface) is UP."), to: sessionID)
+        send(.output("INFO:   Tunnel is up and running."), to: sessionID)
+        send(.tunnelUp, to: sessionID)
+        return pppd
     }
 
     func start(_ request: ConnectRequest, sessionID: String, onEvent: @escaping @Sendable (TunnelEvent) -> Void) throws -> ProcessIdentity? {
@@ -109,8 +125,8 @@ struct SessionControllerTests {
         #expect(UUID(uuidString: id) != nil)
         #expect(launcher.starts == [id])
         #expect(sessions.status() == HelperStatus(state: .connecting, sessionID: id, since: start))
-        launcher.send(.tunnelUp, to: id)
-        #expect(sessions.status() == HelperStatus(state: .connected, sessionID: id, since: start))
+        launcher.comeUp(id)
+        #expect(sessions.status() == HelperStatus(state: .connected, sessionID: id, interface: "ppp0", vpnIP: "192.0.2.200", since: start))
     }
 
     @Test func testSecondConnectIsRefusedWhileActive() throws {
@@ -321,7 +337,8 @@ struct SessionControllerTests {
         #expect(sessions.pendingSAMLURL() == URL(string: "https://vpn.example.com:443/remote/saml/start?redirect=1&realm=staff"))
         // The log has the line, without the URL.
         #expect(try sessions.readLog(sessionID: id, offset: 0).lines.last == "INFO:   Authenticate at '[redacted]")
-        launcher.send(.tunnelUp, to: id)
+        launcher.comeUp(id)
+        #expect(sessions.status().state == .connected)
         #expect(sessions.pendingSAMLURL() == nil)
     }
 

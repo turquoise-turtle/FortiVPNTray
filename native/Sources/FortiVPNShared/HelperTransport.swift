@@ -8,7 +8,7 @@ public enum HelperTransport {
     public static let protocolVersion = 2
     /// Version of the Swift helper itself. Raised whenever what the installer writes or the
     /// helper enforces changes, so that Settings can ask for a repair.
-    public static let helperVersion = "0.5.0"
+    public static let helperVersion = "0.6.0"
 }
 
 /// How the helper decides which callers it talks to. The raw value crosses XPC.

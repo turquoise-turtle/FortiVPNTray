@@ -9,10 +9,20 @@ struct DefaultRoute: Equatable, Sendable {
     let interface: String
 }
 
+/// A ppp interface as the system lists it.
+struct PPPInterface: Equatable, Sendable {
+    let name: String
+    var isUp: Bool
+    /// Its IPv4 address, if it has one.
+    var ipv4: String?
+}
+
 /// The calls the helper makes on routes and DNS (PLAN.md 2.5). Behind a protocol so
 /// unit tests never touch the real network, routes or DNS.
 protocol NetworkControl: Sendable {
     func defaultRoute() -> DefaultRoute?
+    /// Every `ppp<n>` interface there is now, sorted by name; nil if the list cannot be read.
+    func pppInterfaces() -> [PPPInterface]?
     /// The gateway's IPv4 address, resolved by the helper itself.
     func resolveIPv4(_ host: String) -> String?
     /// The resolvers the system uses now (`State:/Network/Global/DNS`), IPv4 only.
@@ -154,6 +164,33 @@ struct SystemNetwork: NetworkControl {
     func defaultRoute() -> DefaultRoute? {
         guard let result = try? SystemCommand.run(RouteCommand.path, RouteCommand.getDefault), result.status == 0 else { return nil }
         return RouteCommand.parseDefault(result.output)
+    }
+
+    /// `getifaddrs`, as openfortivpn itself finds its interface (`tunnel.c`, `ppp_interface_is_up`).
+    func pppInterfaces() -> [PPPInterface]? {
+        var start: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&start) == 0 else { return nil }
+        defer { freeifaddrs(start) }
+        var found: [String: PPPInterface] = [:]
+        var cursor = start
+        while let pointer = cursor {
+            let entry = pointer.pointee
+            cursor = entry.ifa_next
+            let name = String(cString: entry.ifa_name)
+            guard TunnelState.isPPPInterface(name) else { continue }
+            var interface = found[name] ?? PPPInterface(name: name, isUp: false, ipv4: nil)
+            if entry.ifa_flags & UInt32(IFF_UP) != 0 { interface.isUp = true }
+            if interface.ipv4 == nil, let address = entry.ifa_addr, address.pointee.sa_family == sa_family_t(AF_INET) {
+                var inAddress = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                if inet_ntop(AF_INET, &inAddress, &text, socklen_t(text.count)) != nil {
+                    let value = String(decoding: text.prefix(while: { $0 != 0 }).map(UInt8.init(bitPattern:)), as: UTF8.self)
+                    if Validation.ipv4(value) { interface.ipv4 = value }
+                }
+            }
+            found[name] = interface
+        }
+        return found.values.sorted { $0.name < $1.name }
     }
 
     func resolveIPv4(_ host: String) -> String? {
