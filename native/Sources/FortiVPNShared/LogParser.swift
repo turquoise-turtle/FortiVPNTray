@@ -21,7 +21,6 @@ public struct LogParser {
     /// openfortivpn said the tunnel is up: the local address is final too.
     private var tunnelUp = false
     private var reportedCertificates: Set<String> = []
-    private var reportedURLs: Set<URL> = []
     /// Gateway-pushed suffixes kept at most (decision log, 3.1 fix).
     public static let maxDNSSuffixes = 16
     public init() {}
@@ -38,6 +37,9 @@ public struct LogParser {
         line.range(of: #"^DEBUG:\s+(Establishing the tunnel|Switch to tunneling mode)$"#, options: .regularExpression) != nil
     }
 
+    /// Reads one line. The only event it raises is `.certificate`: whether the session is
+    /// connected comes from the helper's own check, and the login URL from the helper's
+    /// request, never from a line the gateway may have written.
     public mutating func consume(_ line: String) -> [LogEvent] {
         var events: [LogEvent] = []
         if line.contains("ERROR:") { lastError = Self.redacted(line) }
@@ -84,11 +86,6 @@ public struct LogParser {
             digestLineNext = true
         }
         if line.range(of: #"^INFO:\s+Connected to gateway\.$"#, options: .regularExpression) != nil { gatewayTrusted = true }
-        if line.lowercased().contains("saml"), let raw = Self.capture(#"(https?://[^\s\"'<>]+)"#, line), let url = URL(string: raw), let host = url.host,
-           (url.scheme == "https" || host == "127.0.0.1" || host == "localhost"), reportedURLs.insert(url).inserted {
-            events.append(.saml(url))
-        }
-        if line.contains("Tunnel is up and running") { events.append(.connected(localIP ?? "unknown")) }
         return events
     }
     /// Lines of the session were lost before they reached the parser (the helper's log
