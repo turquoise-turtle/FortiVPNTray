@@ -61,6 +61,7 @@ protocol TunnelLauncher: Sendable {
 ///     starting+exited ──start returns──▶ cleanup ──▶ idle             connect replies with the exit
 ///     running ──tunnel up, confirmed──▶ running+up     [connected]    DNS applied
 ///     running ──tunnel up, not confirmed──▶ cleanup ──▶ idle             lastError says so
+///     running ──no sign-in within loginCheck──▶ cleanup ──▶ idle          lastError says so
 ///     running ──disconnect──▶ cleanup ──▶ idle         [disconnecting]
 ///     running ──child exits──▶ cleanup ──▶ idle        [disconnecting] lastError says how it ended
 ///     starting+stop / cleanup ──disconnect──▶ (no change)
@@ -76,6 +77,11 @@ protocol TunnelLauncher: Sendable {
 /// helper itself sees the pppd it recorded running and a ppp interface up, with an IPv4
 /// address, that was not there when the session started; the address shown is that
 /// interface's. If it sees neither within `TunnelCheck.timeout`, the session ends.
+///
+/// While openfortivpn waits for the SAML sign-in, the helper follows the wait
+/// (`LoginWait`): a login that never arrived ends with a message saying why, and a wait
+/// that outlasts `LoginCheck.timeout` (a silent connection holds openfortivpn's listener)
+/// ends the session.
 ///
 /// Every way a started session ends goes through `TunnelCleanup` (PLAN.md 2.5),
 /// and the session slot is only freed once it is done. Sweeps, DNS changes and
@@ -103,6 +109,8 @@ final class SessionController: @unchecked Sendable {
         let samlStartURL: String
         /// Set once the child printed `samlStartURL`.
         var samlURLPrinted = false
+        /// openfortivpn's wait for the sign-in, from when it printed `samlStartURL`.
+        var login = LoginWait()
         var startReturned = false
         /// A disconnect was asked for, or the session is ending: nothing new is applied.
         var stopRequested = false
@@ -124,6 +132,7 @@ final class SessionController: @unchecked Sendable {
     private let cleanup: TunnelCleanup
     private let store: StateStore
     private let tunnelCheck: TunnelCheck
+    private let loginCheck: LoginCheck
     private let now: @Sendable () -> Date
     private let lock = NSLock()
     private let systemLock = NSLock()
@@ -134,11 +143,12 @@ final class SessionController: @unchecked Sendable {
     private var log: SessionLog?
 
     init(launcher: any TunnelLauncher, cleanup: TunnelCleanup, store: StateStore, tunnelCheck: TunnelCheck = .production,
-         now: @escaping @Sendable () -> Date = Date.init) {
+         loginCheck: LoginCheck = .production, now: @escaping @Sendable () -> Date = Date.init) {
         self.launcher = launcher
         self.cleanup = cleanup
         self.store = store
         self.tunnelCheck = tunnelCheck
+        self.loginCheck = loginCheck
         self.now = now
     }
 
@@ -369,7 +379,7 @@ final class SessionController: @unchecked Sendable {
     }
 
     private func handle(_ event: TunnelEvent, sessionID: String) {
-        enum After { case nothing, confirm, end(String) }
+        enum After { case nothing, confirm, end(String), watchLogin }
         // Only a line naming an interface needs the system's list.
         let interfaces: [PPPInterface]? = if case .output(let line) = event, Self.interface(in: line) != nil { cleanup.network.pppInterfaces() } else { nil }
         let after: After = locked {
@@ -380,7 +390,13 @@ final class SessionController: @unchecked Sendable {
             switch event {
             case .output(let line):
                 guard !current.stopRequested else { return .nothing }
-                if line == "INFO:   Authenticate at '\(current.samlStartURL)'" { session?.samlURLPrinted = true }
+                var after = After.nothing
+                if !current.samlURLPrinted, line == "INFO:   Authenticate at '\(current.samlStartURL)'" {
+                    session?.samlURLPrinted = true
+                    session?.login.started = true
+                    after = .watchLogin
+                }
+                session?.login.consume(line)
                 if Self.isStatusLine(line) { _ = session?.parser.consume(line) }
                 // Recorded for cleanup only if the system shows it, new, and only the first.
                 if current.state.interface == nil, let name = Self.interface(in: line), let interfaces,
@@ -388,8 +404,10 @@ final class SessionController: @unchecked Sendable {
                     record { $0.interface = name }
                 }
                 recordPPPD()
+                return after
             case .tunnelUp:
                 guard !current.stopRequested, !current.tunnelUp, !current.confirming else { return .nothing }
+                session?.login.over = true
                 session?.confirming = true
                 return .confirm
             case .exited(let exit):
@@ -399,7 +417,7 @@ final class SessionController: @unchecked Sendable {
                     session?.exit = exit
                 } else {
                     session?.stopRequested = true
-                    return .end(exit.description)
+                    return .end(current.login.endMessage(for: exit) ?? exit.description)
                 }
             }
             return .nothing
@@ -408,7 +426,25 @@ final class SessionController: @unchecked Sendable {
         case .nothing: break
         case .confirm: confirmTunnel(sessionID: sessionID)
         case .end(let error): end(sessionID: sessionID, error: error, stopChild: false)
+        case .watchLogin:
+            DispatchQueue.global().asyncAfter(deadline: .now() + loginCheck.timeout) { [weak self] in
+                self?.loginDeadlinePassed(sessionID: sessionID)
+            }
         }
+    }
+
+    /// openfortivpn is still waiting for the sign-in after `loginCheck.timeout`: something
+    /// holds its login listener, so the session ends instead of staying "connecting".
+    private func loginDeadlinePassed(sessionID: String) {
+        let stalled: Bool = locked {
+            guard let current = session, current.id == sessionID, current.startReturned, !current.stopRequested,
+                  current.login.waiting, !current.tunnelUp, !current.confirming else { return false }
+            session?.stopRequested = true
+            return true
+        }
+        guard stalled else { return }
+        logger.error("\(LoginWait.stalled, privacy: .public)")
+        end(sessionID: sessionID, error: LoginWait.stalled, stopChild: true)
     }
 
     /// Looks for the tunnel the child said is up, for at most `tunnelCheck.timeout`, on the

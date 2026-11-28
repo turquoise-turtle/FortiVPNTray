@@ -216,14 +216,14 @@ struct Harness {
     let sessions: SessionController
 
     init(launcher: MockLauncher? = nil, network: FakeNetwork = FakeNetwork(), tunnelCheck: TunnelCheck = .test,
-         now: @escaping @Sendable () -> Date = Date.init) throws {
+         loginCheck: LoginCheck = .production, now: @escaping @Sendable () -> Date = Date.init) throws {
         let launcher = launcher ?? MockLauncher(network: network)
         self.launcher = launcher
         processes = launcher.processes
         self.network = launcher.network
         state = try TemporaryStateStore()
         sessions = SessionController(launcher: launcher, cleanup: TunnelCleanup(processes: processes, network: self.network, grace: 0.05),
-                                     store: state.store, tunnelCheck: tunnelCheck, now: now)
+                                     store: state.store, tunnelCheck: tunnelCheck, loginCheck: loginCheck, now: now)
     }
 
     func saved() throws -> TunnelState? { try state.store.load() }

@@ -62,7 +62,7 @@ struct GatewayApprovalTests {
 
     @Test func testVersionsAndTheSharedRefusal() {
         #expect(HelperTransport.protocolVersion == 2, "approveGateways was added")
-        #expect(HelperTransport.helperVersion == "0.6.0")
+        #expect(HelperTransport.helperVersion == "0.7.0")
         #expect(HelperRefusal.gatewayNotApproved.hasPrefix("The helper has not been approved for this gateway or for this certificate pin."))
     }
 
