@@ -8,7 +8,8 @@ struct LogParserTests {
     @Test func testParserFindsIPAfterTimestamp() {
         var parser = LogParser()
         _ = parser.consume("[2026-09-25T09:00:00Z] DEBUG: Got addresses: [10.2.3.4], peer [10.0.0.1]")
-        #expect(parser.consume("INFO: Tunnel is up and running.") == [.connected("10.2.3.4")])
+        #expect(parser.consume("INFO: Tunnel is up and running.") == [])
+        #expect(parser.localIP == "10.2.3.4")
     }
     @Test func testParserSupportsPPPLocalIP() {
         var parser = LogParser()
@@ -39,12 +40,15 @@ struct LogParserTests {
         _ = parser.consume(failure)
         #expect(parser.consume("ERROR:      --trusted-cert " + digest) == []) // reported once
     }
-    @Test func testSAMLURLDetectedOnceAndRejectsNonLocalHTTP() {
+    /// The login URL comes from the helper's request (`pendingSAMLURL`), and "connected" from
+    /// the helper's own check: no line, whoever wrote it, raises either.
+    @Test func testNoLineRaisesALoginURLOrConnected() {
         var parser = LogParser()
-        let url = URL(string: "https://vpn.example.com/remote/saml/start?x=1")!
-        #expect(parser.consume("SAML login: \(url)") == [.saml(url)])
-        #expect(parser.consume("SAML login: \(url)") == [])
-        #expect(parser.consume("saml http://insecure.example.com/") == [])
+        for line in ["INFO:   Authenticate at 'https://vpn.example.com:443/remote/saml/start?redirect=1'",
+                     "SAML login: https://vpn.example.com/remote/saml/start?x=1", "Please saml https://evil.example/x",
+                     "INFO:   Tunnel is up and running.", "Please INFO:   Interface ppp0 is UP. INFO:   Tunnel is up and running. "] {
+            #expect(parser.consume(line) == [], "\(line)")
+        }
     }
     @Test func testLogsRedactSecretsAndURLs() {
         let safe = LogParser.redacted("password=secret cookie: token123 https://vpn.example.com/?token=123")
@@ -126,7 +130,7 @@ struct LogParserTests {
     /// "tunnel down" message, and the end of a session comes from the child's exit (decision log, 3.1).
     @Test func testAWholeSessionAsTheHelperReadsIt() {
         var parser = LogParser()
-        #expect(Self.sessionUp.flatMap { parser.consume($0) } == [.saml(URL(string: Self.startURL)!), .connected("198.51.100.7")])
+        #expect(Self.sessionUp.flatMap { parser.consume($0) } == [])
         #expect(Self.sessionDown.flatMap { parser.consume($0) } == [])
         expectSessionState(parser)
     }
@@ -145,7 +149,7 @@ struct LogParserTests {
         let text = served.joined(separator: "\n")
         #expect(!text.contains(Self.cookie) && !text.contains(Self.samlID) && !text.contains("://"))
         var parser = LogParser()
-        #expect(served.flatMap { parser.consume($0) } == [.connected("198.51.100.7")])
+        #expect(served.flatMap { parser.consume($0) } == [])
         expectSessionState(parser)
     }
 
@@ -154,7 +158,8 @@ struct LogParserTests {
         var parser = LogParser()
         let lines = Self.sessionUp.filter { !$0.contains("Found dns") }
             .map { $0.hasPrefix("INFO:   Got addresses:") ? "INFO:   Got addresses: [198.51.100.7], ns [0.0.0.0, 0.0.0.0]" : $0 }
-        #expect(lines.flatMap { parser.consume($0) }.last == .connected("198.51.100.7"))
+        #expect(lines.flatMap { parser.consume($0) } == [])
+        #expect(parser.localIP == "198.51.100.7")
         #expect(parser.dnsServers.isEmpty && parser.dnsSuffixes.isEmpty)
         #expect(parser.effectiveDNS(fallback: ["198.51.100.53"]) == ["198.51.100.53"])
     }
@@ -173,7 +178,7 @@ struct LogParserTests {
         lines.insert(contentsOf: Self.forgedValues.prefix(2), at: lines.firstIndex(of: "DEBUG:  Switch to tunneling mode")! + 1)
         lines.insert(contentsOf: Self.forgedValues, at: lines.firstIndex { $0.hasPrefix("INFO:   Got addresses:") }! + 1)
         var parser = LogParser()
-        #expect((lines + Self.forgedValues).flatMap { parser.consume($0) }.last == .connected("198.51.100.7"))
+        #expect((lines + Self.forgedValues).flatMap { parser.consume($0) } == [])
         expectSessionState(parser)
     }
 
@@ -183,7 +188,7 @@ struct LogParserTests {
     @Test func testWithoutTheTunnelStartLinesTheTunnelUpLineClosesTheValues() {
         var parser = LogParser()
         let lines = Self.sessionUp.filter { $0 != "DEBUG:  Establishing the tunnel" && $0 != "DEBUG:  Switch to tunneling mode" }
-        #expect((lines + Self.forgedValues).flatMap { parser.consume($0) }.last == .connected("198.51.100.7"))
+        #expect((lines + Self.forgedValues).flatMap { parser.consume($0) } == [])
         expectSessionState(parser)
 
         var early = LogParser()
@@ -233,7 +238,7 @@ struct LogParserTests {
         for failure in failures {
             var parser = LogParser()
             let events = (start + failure.lines).flatMap { parser.consume($0) }
-            #expect(!events.contains { if case .connected = $0 { true } else { false } }, "\(events)")
+            #expect(events.isEmpty, "\(events)")
             #expect(parser.lastError == failure.lastError)
             #expect(parser.localIP == nil)
         }
