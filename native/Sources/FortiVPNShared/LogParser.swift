@@ -20,6 +20,9 @@ public struct LogParser {
     private var tunnelStarted = false
     /// openfortivpn said the tunnel is up: the local address is final too.
     private var tunnelUp = false
+    /// openfortivpn has the SAML session id and contacts the gateway (`main.c` runs the tunnel
+    /// only after the login listener returned): the login page has done its job.
+    public private(set) var signInReceived = false
     private var reportedCertificates: Set<String> = []
     /// Gateway-pushed suffixes kept at most (decision log, 3.1 fix).
     public static let maxDNSSuffixes = 16
@@ -62,6 +65,9 @@ public struct LogParser {
                     break
                 }
             }
+        }
+        if line.range(of: #"^(DEBUG:\s+Resolving gateway host ip|INFO:\s+Connected to gateway\.)$"#, options: .regularExpression) != nil {
+            signInReceived = true
         }
         if Self.isTunnelStartLine(line) { tunnelStarted = true }
         if Self.isTunnelUpLine(line) {

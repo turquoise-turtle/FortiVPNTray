@@ -6,6 +6,8 @@ public struct PollResult: Sendable {
     public var lines: [String] = []
     public var events: [LogEvent] = []
     public var exitMessage: String?
+    /// openfortivpn has the SAML session id: the login window can go. Set once per session.
+    public var signInReceived = false
     public var received: UInt64 = 0
     public var sent: UInt64 = 0
 }
@@ -35,6 +37,7 @@ public actor VPNEngine {
         var parser = LogParser()
         var connected = false
         var seenSAMLURLs: Set<URL> = []
+        var signInReported = false
     }
 
     static let approvalNeedsRepair = "The VPN helper has not been approved for this gateway or certificate pin, and a helper in UID-only mode takes approvals only at installation. " +
@@ -127,6 +130,10 @@ public actor VPNEngine {
         var result = PollResult()
         // The log first, so a session's last lines are shown before its end.
         read(into: &result, session: &current, chunk: try helper.readLog(sessionID: current.id, offset: current.offset))
+        if !current.signInReported, current.parser.signInReceived {
+            current.signInReported = true
+            result.signInReceived = true
+        }
         let status = try helper.status()
         guard status.sessionID == current.id else {
             // The session is over: the child exited, or someone else disconnected it.

@@ -136,6 +136,14 @@ final class AppModel: ObservableObject {
                         case .certificate(let digest): certificate = CertificatePrompt(profileID: profile.id, digest: digest)
                         }
                     }
+                    if result.signInReceived {
+                        // Closed now rather than at "connected": with the browser's sign-in
+                        // remembered, openfortivpn's page closes its own tab after 5 seconds,
+                        // and Firefox reports that as the user cancelling the login window.
+                        samlLogin.finish()
+                        samlURL = nil
+                        if phase == .waiting { phase = .connecting }
+                    }
                     updateBandwidth(result)
                     if let message = result.exitMessage {
                         samlLogin.finish()

@@ -50,6 +50,22 @@ struct LogParserTests {
             #expect(parser.consume(line) == [], "\(line)")
         }
     }
+    /// openfortivpn leaves its login listener and contacts the gateway: the sign-in has arrived.
+    /// Only its own line counts, not the same words elsewhere.
+    @Test func testSignInReceivedOnlyFromOpenfortivpnsLine() {
+        for line in ["DEBUG:  Resolving gateway host ip", "DEBUG: Resolving gateway host ip", "INFO:   Connected to gateway."] {
+            var parser = LogParser()
+            _ = parser.consume(line)
+            #expect(parser.signInReceived, "\(line)")
+        }
+        var parser = LogParser()
+        for line in ["INFO:   Listening for SAML login on port 8020", "INFO:   Processing HTTP SAML request", "ERROR:  Bad request",
+                     "ERROR:  Resolving gateway host ip", "DEBUG:  Resolving gateway host ip x", "Please DEBUG:  Resolving gateway host ip",
+                     "ERROR:          INFO:   Connected to gateway."] {
+            _ = parser.consume(line)
+        }
+        #expect(!parser.signInReceived)
+    }
     @Test func testLogsRedactSecretsAndURLs() {
         let safe = LogParser.redacted("password=secret cookie: token123 https://vpn.example.com/?token=123")
         #expect(!safe.contains("secret")); #expect(!safe.contains("token123")); #expect(!safe.contains("token=123"))

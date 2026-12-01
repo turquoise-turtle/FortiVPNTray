@@ -313,8 +313,8 @@ struct ProfileEditor: View {
                     Text("Sign in with SAML when you connect.").font(.system(size: 11)).foregroundStyle(Appearance.secondary)
                     Toggle("Use external browser for SAML", isOn: $profile.samlExternalBrowser).font(.system(size: 12)).toggleStyle(.checkbox)
                         .disabled(isReadOnly).accessibilityIdentifier("profile-saml-external-browser")
-                    Text(profile.samlExternalBrowser ? "The login page opens in your default browser."
-                         : "The login page opens in a login window that shares your Safari sign-in; it closes once you are connected.")
+                    Text(profile.samlExternalBrowser ? "The login page opens in a tab of your default browser. The app cannot close that tab: it closes by itself only when the sign-in needed no password or approval, otherwise close it yourself."
+                         : "The login page opens in a login window from your default browser that shares its sign-in; it closes once the sign-in reaches openfortivpn.")
                         .font(.system(size: 11)).foregroundStyle(Appearance.secondary)
                     field("Realm (optional)") { TextField("optional", text: Binding(get: { profile.realm ?? "" }, set: { profile.realm = $0 })).modifier(InputStyle()).accessibilityLabel("Realm") }
                     DisclosureGroup("Trusted Certificates") {
