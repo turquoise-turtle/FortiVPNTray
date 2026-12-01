@@ -11,6 +11,9 @@ public struct LogParser {
     public private(set) var lastError: String?
     /// Set by openfortivpn's failure line; only the line right after it may carry the digest.
     private var digestLineNext = false
+    /// openfortivpn has the SAML session id and contacts the gateway (`main.c` runs the tunnel
+    /// only after the login listener returned): the login page has done its job.
+    public private(set) var signInReceived = false
     private var reportedCertificates: Set<String> = []
     private var reportedURLs: Set<URL> = []
     /// Gateway-pushed suffixes kept at most (decision log, 3.1 fix).
@@ -27,6 +30,9 @@ public struct LogParser {
             where dnsSuffixes.count < Self.maxDNSSuffixes && Validation.hostname(suffix) && !dnsSuffixes.contains(suffix) {
                 dnsSuffixes.append(suffix)
             }
+        }
+        if line.range(of: #"^(DEBUG:\s+Resolving gateway host ip|INFO:\s+Connected to gateway\.)$"#, options: .regularExpression) != nil {
+            signInReceived = true
         }
         for pattern in [#"Got addresses: \[([0-9.]+)\]"#, #"local\s+IP address\s+([0-9.]+)"#, #"local IP is\s+([0-9.]+)"#] {
             if let ip = Self.capture(pattern, line), Validation.ipv4(ip) { localIP = ip }

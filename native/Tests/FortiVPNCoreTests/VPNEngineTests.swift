@@ -104,6 +104,20 @@ struct VPNEngineTests {
         #expect(helper.logReads == [0, 2, 3])
     }
 
+    /// Once openfortivpn has the SAML session id the login window can close, before the tunnel is up.
+    @Test func testSignInReceivedIsReportedOnce() async throws {
+        let helper = FakeHelperAPI()
+        let engine = VPNEngine(helper: helper)
+        try await engine.start(profile: profile(), settings: AppSettings())
+        helper.set { $0.log = ["INFO:   Listening for SAML login on port 8020", "INFO:   Processing HTTP SAML request"] }
+        #expect(try await engine.poll().signInReceived == false, "the listener got a request, not necessarily the sign-in")
+        helper.set { $0.log += ["DEBUG:  Resolving gateway host ip", "DEBUG:  Establishing TLS connection"] }
+        let arrived = try await engine.poll()
+        #expect(arrived.signInReceived && arrived.events.isEmpty)
+        helper.set { $0.log += ["INFO:   Connected to gateway."] }
+        #expect(try await engine.poll().signInReceived == false, "reported once")
+    }
+
     @Test func testSAMLURLIsOpenedOnlyIfItIsTheProfilesLoginURL() async throws {
         let helper = FakeHelperAPI()
         let engine = VPNEngine(helper: helper)
