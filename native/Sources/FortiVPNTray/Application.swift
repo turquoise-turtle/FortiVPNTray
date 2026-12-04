@@ -16,7 +16,7 @@ struct FortiVPNTrayApplication {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
     private let smokeTest = CommandLine.arguments.contains("--smoke-test")
     private lazy var model = AppModel(smokeTest: smokeTest)
     private var window: NSWindow!
@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var quitting = false
     private let popover = NSPopover()
     private var trayController: NSHostingController<TrayView>!
+    private var appBeforeTray: NSRunningApplication?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !smokeTest, let existing = NSRunningApplication.runningApplications(withBundleIdentifier: AppIdentity.identifier).first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }), let url = existing.bundleURL {
@@ -60,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             quit: { NSApp.terminate(nil) }))
         popover.contentViewController = trayController
         popover.behavior = .transient
+        popover.delegate = self
         // Immediate transitions keep rapid status-button/window actions deterministic.
         popover.animates = false
         popover.appearance = NSAppearance(named: .darkAqua)
@@ -90,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc func showWindow() {
         guard let window else { return }
+        appBeforeTray = nil
         popover.close()
         NSApp.setActivationPolicy(.regular)
         if window.isMiniaturized { window.deminiaturize(nil) }
@@ -103,9 +106,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let button = statusItem.button else { return }
         resizePopover()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        // Without these the pop-over opens on the Space that holds the main
+        // window, so over a full-screen app it is off screen.
+        if let popoverWindow = popover.contentViewController?.view.window {
+            popoverWindow.collectionBehavior.formUnion([.fullScreenAuxiliary, .moveToActiveSpace])
+            popoverWindow.orderFrontRegardless()
+        }
+        let front = NSWorkspace.shared.frontmostApplication
+        appBeforeTray = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
         // Accessory apps can interact with the popover without acquiring a Dock tile.
         NSApp.activate(ignoringOtherApps: true)
         popover.contentViewController?.view.window?.makeKey()
+    }
+    func popoverWillClose(_ notification: Notification) {
+        guard let previous = appBeforeTray else { return }
+        appBeforeTray = nil
+        // Closed with Escape or the icon, the app would stay active and macOS
+        // would switch to the Space of the main window, away from a full-screen
+        // app. Closed by clicking another app, that app is already in front.
+        guard NSApp.isActive, !(window.isVisible && window.isOnActiveSpace) else { return }
+        previous.activate(options: [])
     }
     private func resizePopover() {
         guard let trayController else { return }
@@ -234,6 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         checks["trayOpensWithoutDock"] = popover.isShown && NSApp.activationPolicy() == .accessory && !window.isVisible
         checks["trayUsesSharedModel"] = trayController.rootView.model === model
         checks["trayHasUsableSize"] = popover.contentSize.width == 400 && popover.contentSize.height > 100
+        checks["trayJoinsActiveSpace"] = popover.contentViewController?.view.window?.collectionBehavior.isSuperset(of: [.fullScreenAuxiliary, .moveToActiveSpace]) == true
         try? await Task.sleep(nanoseconds: 250_000_000)
         checks.merge(await checkTrayConnectionErrors()) { _, new in new }
         let disconnectedIcon = statusItem.button?.image?.tiffRepresentation
