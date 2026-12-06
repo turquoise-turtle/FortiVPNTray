@@ -26,6 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private let popover = NSPopover()
     private var trayController: NSHostingController<TrayView>!
     private var appBeforeTray: NSRunningApplication?
+    private var closingFromIcon = false
+    private var closedOnFocusLossAt: TimeInterval?
+    private var focusLossOverride: Bool?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !smokeTest, let existing = NSRunningApplication.runningApplications(withBundleIdentifier: AppIdentity.identifier).first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }), let url = existing.bundleURL {
@@ -102,7 +105,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     }
     @objc private func openSettings() { showWindow(); model.settingsVisible = true }
     @objc private func togglePopover() {
-        if popover.isShown { popover.performClose(nil); return }
+        if popover.isShown {
+            closingFromIcon = true
+            popover.performClose(nil)
+            closingFromIcon = false
+            return
+        }
+        // On macOS 27 a click on the icon of the open pop-over first takes focus
+        // from the app, which closes the transient pop-over, and then runs this
+        // action, which would reopen it. Measured there: the action follows that
+        // close by 25-250 ms, and a deliberate click never came sooner than 585 ms.
+        // Mouse event numbers, button state and the pointer position were all
+        // unreliable there, hence a time window.
+        if let closedAt = closedOnFocusLossAt {
+            closedOnFocusLossAt = nil
+            if ProcessInfo.processInfo.systemUptime - closedAt < 0.5 { return }
+        }
         guard let button = statusItem.button else { return }
         resizePopover()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -119,6 +137,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         popover.contentViewController?.view.window?.makeKey()
     }
     func popoverWillClose(_ notification: Notification) {
+        let lostFocus = focusLossOverride ?? !NSApp.isActive
+        closedOnFocusLossAt = !closingFromIcon && lostFocus ? ProcessInfo.processInfo.systemUptime : nil
         guard let previous = appBeforeTray else { return }
         appBeforeTray = nil
         // Closed with Escape or the icon, the app would stay active and macOS
@@ -240,6 +260,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         // In-process integration check: uses real NSWindow / NSApplication objects,
         // but never starts VPNs, contacts the helper or reads user configuration.
         var checks: [String: Bool] = [:]
+        // Keep the real focus state out of the tray checks.
+        focusLossOverride = false
         checks["nativeHostingView"] = window.contentView is NSHostingView<MainView>
         checks["startupVisible"] = window.isVisible && NSApp.activationPolicy() == .regular
         window.performClose(nil)
@@ -313,6 +335,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         showWindow()
         try? await Task.sleep(nanoseconds: 300_000_000)
         checks["openingWindowDismissesTray"] = !popover.isShown
+        // The macOS 27 icon click: the pop-over closes on focus loss and the
+        // icon's action follows at once. That action must not reopen it.
+        togglePopover()
+        focusLossOverride = true
+        popover.performClose(nil)
+        togglePopover()
+        checks["trayStaysClosedAfterFocusLossClick"] = !popover.isShown
+        togglePopover()
+        checks["trayOpensOnNextClick"] = popover.isShown
+        togglePopover()
+        togglePopover()
+        checks["trayReopensAfterIconClose"] = popover.isShown
+        focusLossOverride = false
+        popover.performClose(nil)
+        togglePopover()
+        checks["trayReopensAfterCloseWhileActive"] = popover.isShown
+        focusLossOverride = true
+        popover.performClose(nil)
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        togglePopover()
+        checks["trayReopensAfterGuardWindow"] = popover.isShown
+        showWindow()
         checks["openingFromTrayShowsWindow"] = window.isVisible
         checks["openingFromTrayRestoresDock"] = NSApp.activationPolicy() == .regular
         model.settingsVisible = true
