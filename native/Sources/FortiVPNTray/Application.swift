@@ -140,12 +140,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         // window the keyboard focus instead. The menu bar icon then follows the
         // focus to that display and can take the pop-over with it. Without the
         // activation the pop-over takes the focus itself (seen on macOS 26 and 27).
-        if mainWindowShowsOnOtherDisplay(than: button) {
-            watchForOutsideEvents()
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        if !mainWindowShowsOnOtherDisplay(than: button) { NSApp.activate(ignoringOtherApps: true) }
         popover.contentViewController?.view.window?.makeKey()
+        watchForOutsideEvents()
     }
     private func mainWindowShowsOnOtherDisplay(than button: NSStatusBarButton) -> Bool {
         if let windowOnOtherDisplayOverride { return windowOnOtherDisplayOverride }
@@ -153,9 +150,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
               let windowScreen = window.screen, let iconScreen = button.window?.screen else { return false }
         return windowScreen != iconScreen
     }
-    // A transient pop-over closes when its app stops being active. Opened without
-    // activation there is no such moment: on macOS 27 a click in another app left
-    // it open. So the app watches for those occasions itself.
+    // A transient pop-over is meant to close when its app stops being active. It
+    // does not when the app already was active as the pop-over opened (macOS 26),
+    // and an app opened without activation has no such moment at all (macOS 27).
+    // In both, a click in another app left it open, so the app watches for one.
     private func watchForOutsideEvents() {
         stopWatchingForOutsideEvents()
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
@@ -326,6 +324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         checks["trayOpensWithoutDock"] = popover.isShown && NSApp.activationPolicy() == .accessory && !window.isVisible
         checks["trayUsesSharedModel"] = trayController.rootView.model === model
         checks["trayHasUsableSize"] = popover.contentSize.width == 400 && popover.contentSize.height > 100
+        checks["trayWatchesOutsideClicks"] = outsideClickMonitor != nil
         checks["trayJoinsActiveSpace"] = popover.contentViewController?.view.window?.collectionBehavior.isSuperset(of: [.fullScreenAuxiliary, .moveToActiveSpace]) == true
         try? await Task.sleep(nanoseconds: 250_000_000)
         checks.merge(await checkTrayConnectionErrors()) { _, new in new }
