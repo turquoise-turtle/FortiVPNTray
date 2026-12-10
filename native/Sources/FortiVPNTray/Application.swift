@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private var closingFromIcon = false
     private var closedOnFocusLossAt: TimeInterval?
     private var focusLossOverride: Bool?
+    private var windowOnOtherDisplayOverride: Bool?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !smokeTest, let existing = NSRunningApplication.runningApplications(withBundleIdentifier: AppIdentity.identifier).first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }), let url = existing.bundleURL {
@@ -133,8 +134,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         let front = NSWorkspace.shared.frontmostApplication
         appBeforeTray = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
         // Accessory apps can interact with the popover without acquiring a Dock tile.
-        NSApp.activate(ignoringOtherApps: true)
+        // With the main window showing on another display, activating gives that
+        // window the keyboard focus instead. The menu bar icon then follows the
+        // focus to that display and can take the pop-over with it. Without the
+        // activation the pop-over takes the focus itself (seen on macOS 26 and 27).
+        if !mainWindowShowsOnOtherDisplay(than: button) { NSApp.activate(ignoringOtherApps: true) }
         popover.contentViewController?.view.window?.makeKey()
+    }
+    private func mainWindowShowsOnOtherDisplay(than button: NSStatusBarButton) -> Bool {
+        if let windowOnOtherDisplayOverride { return windowOnOtherDisplayOverride }
+        guard window.isVisible, window.isOnActiveSpace,
+              let windowScreen = window.screen, let iconScreen = button.window?.screen else { return false }
+        return windowScreen != iconScreen
     }
     func popoverWillClose(_ notification: Notification) {
         let lostFocus = focusLossOverride ?? !NSApp.isActive
@@ -356,9 +367,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         try? await Task.sleep(nanoseconds: 600_000_000)
         togglePopover()
         checks["trayReopensAfterGuardWindow"] = popover.isShown
+        focusLossOverride = false
         showWindow()
         checks["openingFromTrayShowsWindow"] = window.isVisible
         checks["openingFromTrayRestoresDock"] = NSApp.activationPolicy() == .regular
+        // With the main window showing on another display the pop-over opens
+        // without activating the app. It must still open and take the focus.
+        windowOnOtherDisplayOverride = true
+        togglePopover()
+        checks["trayOpensWithoutActivating"] = popover.isShown && popover.contentViewController?.view.window?.isKeyWindow == true
+        windowOnOtherDisplayOverride = nil
+        showWindow()
         model.settingsVisible = true
         model.helperStatus = HelperInstallationStatus(executablePresent: true, launchDaemonPresent: true,
                                                      helper: HelperVersion(version: HelperTransport.helperVersion, protocolVersion: HelperTransport.protocolVersion, mode: .signed))
