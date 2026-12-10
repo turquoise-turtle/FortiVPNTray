@@ -30,6 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private var closedOnFocusLossAt: TimeInterval?
     private var focusLossOverride: Bool?
     private var windowOnOtherDisplayOverride: Bool?
+    private var outsideClickMonitor: Any?
+    private var closingOnOutsideEvent = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !smokeTest, let existing = NSRunningApplication.runningApplications(withBundleIdentifier: AppIdentity.identifier).first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }), let url = existing.bundleURL {
@@ -138,7 +140,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         // window the keyboard focus instead. The menu bar icon then follows the
         // focus to that display and can take the pop-over with it. Without the
         // activation the pop-over takes the focus itself (seen on macOS 26 and 27).
-        if !mainWindowShowsOnOtherDisplay(than: button) { NSApp.activate(ignoringOtherApps: true) }
+        if mainWindowShowsOnOtherDisplay(than: button) {
+            watchForOutsideEvents()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
         popover.contentViewController?.view.window?.makeKey()
     }
     private func mainWindowShowsOnOtherDisplay(than button: NSStatusBarButton) -> Bool {
@@ -147,8 +153,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
               let windowScreen = window.screen, let iconScreen = button.window?.screen else { return false }
         return windowScreen != iconScreen
     }
+    // A transient pop-over closes when its app stops being active. Opened without
+    // activation there is no such moment: on macOS 27 a click in another app left
+    // it open. So the app watches for those occasions itself.
+    private func watchForOutsideEvents() {
+        stopWatchingForOutsideEvents()
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            self?.closeOnOutsideEvent()
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(otherAppActivated(_:)),
+                                                          name: NSWorkspace.didActivateApplicationNotification, object: nil)
+    }
+    private func stopWatchingForOutsideEvents() {
+        guard let outsideClickMonitor else { return }
+        NSEvent.removeMonitor(outsideClickMonitor)
+        self.outsideClickMonitor = nil
+        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.didActivateApplicationNotification, object: nil)
+    }
+    @objc private func otherAppActivated(_ notification: Notification) {
+        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        // This app coming to the front is not a reason to close: its own windows
+        // and its deactivation are then handled by the pop-over as usual.
+        guard app?.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        closeOnOutsideEvent()
+    }
+    private func closeOnOutsideEvent() {
+        guard popover.isShown else { return }
+        closingOnOutsideEvent = true
+        popover.performClose(nil)
+        closingOnOutsideEvent = false
+    }
     func popoverWillClose(_ notification: Notification) {
-        let lostFocus = focusLossOverride ?? !NSApp.isActive
+        stopWatchingForOutsideEvents()
+        // The pop-over reads as having the focus when it was opened without
+        // activation, so a close on an outside click is counted as a loss here.
+        let lostFocus = focusLossOverride ?? (closingOnOutsideEvent || !NSApp.isActive)
         closedOnFocusLossAt = !closingFromIcon && lostFocus ? ProcessInfo.processInfo.systemUptime : nil
         guard let previous = appBeforeTray else { return }
         appBeforeTray = nil
@@ -376,6 +415,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         windowOnOtherDisplayOverride = true
         togglePopover()
         checks["trayOpensWithoutActivating"] = popover.isShown && popover.contentViewController?.view.window?.isKeyWindow == true
+        checks["trayWatchesOutsideClicksWithoutActivating"] = outsideClickMonitor != nil
+        // What the watch does on a click in another app, and the icon's action
+        // that follows such a click when it lands on another display's icon.
+        focusLossOverride = nil
+        closeOnOutsideEvent()
+        checks["trayClosesOnOutsideClick"] = !popover.isShown && outsideClickMonitor == nil
+        togglePopover()
+        checks["trayStaysClosedAfterOutsideClick"] = !popover.isShown
+        focusLossOverride = false
         windowOnOtherDisplayOverride = nil
         showWindow()
         model.settingsVisible = true
